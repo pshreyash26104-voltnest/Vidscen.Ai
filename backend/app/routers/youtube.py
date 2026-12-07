@@ -14,13 +14,24 @@ from app.services.youtube import (
     YouTubeDownloadError,
     YouTubeDuplicateInFlightError,
     YouTubeLimitError,
+    YouTubeNetworkError,
+    YouTubePlayerResponseError,
+    YouTubePoTokenOrFormatError,
+    YouTubeRuntimeError,
     YouTubeTimeoutError,
     YouTubeUnavailableError,
     YouTubeValidationError,
+    get_youtube_diagnostics,
     ingest_youtube_video,
 )
 
 router = APIRouter(prefix="/api/v1/sessions", tags=["youtube-ingestion"])
+
+
+@router.get("/youtube/diagnostics")
+async def youtube_runtime_diagnostics():
+    """Return secret-free runtime verification for yt-dlp, EJS, and Deno."""
+    return await asyncio.to_thread(get_youtube_diagnostics)
 
 
 @router.post("/youtube", response_model=SessionOut)
@@ -47,8 +58,14 @@ async def create_youtube_session(payload: YouTubeIngestRequest):
             status_code=504,
             detail="YouTube audio download timed out. Try again or use a smaller stream.",
         ) from exc
-    except (YouTubeValidationError, YouTubeUnavailableError) as exc:
+    except YouTubeRuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (
+        YouTubeValidationError,
+        YouTubeUnavailableError,
+        YouTubePoTokenOrFormatError,
+    ) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except YouTubeDownloadError as exc:
+    except (YouTubeNetworkError, YouTubePlayerResponseError, YouTubeDownloadError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return serialize_session(item)

@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     youtube_js_runtime: str = "deno"
     youtube_deno_path: str = ""
     youtube_remote_components: str = "ejs:github"
+    youtube_verbose_logs: bool = True
     transcription_timeout_seconds: int = 900
     transcription_chunk_seconds: int = 600
     transcription_stream_threshold_mb: int = 25

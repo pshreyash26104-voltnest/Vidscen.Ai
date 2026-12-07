@@ -8,6 +8,7 @@ FastAPI backend foundation for the VidscenAi meeting and lecture assistant.
 - `GET /api/v1/sessions/{session_id}` fetch metadata for a single session
 - `POST /api/v1/sessions/upload` accept and temporarily store an audio/video file
 - `POST /api/v1/sessions/youtube` validate an authorized YouTube video URL, download audio within size/timeout limits (no fixed duration cap), and create a session
+- `GET /api/v1/sessions/youtube/diagnostics` verify Deno runtime, `yt-dlp-ejs` loading, and `yt-dlp` JS runtime detection (no secrets exposed)
 - `POST /api/v1/sessions/{session_id}/transcribe` transcribe audio into a timestamped Whisper transcript
 - `POST /api/v1/sessions/{session_id}/summarize` create a structured summary with Mistral
 - `POST /api/v1/sessions/{session_id}/analyze` extract full structured meeting insights (summary, decisions, action items, open questions)

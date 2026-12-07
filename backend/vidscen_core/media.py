@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import yt_dlp
 from yt_dlp import YoutubeDL
 
 ALLOWED_YOUTUBE_HOSTS = frozenset(
@@ -57,6 +59,85 @@ def build_ytdlp_runtime_options(
     return options
 
 
+def verify_ytdlp_runtime(
+    *,
+    js_runtime: str = "deno",
+    deno_path: str = "",
+    remote_components: tuple[str, ...] | list[str] | None = DEFAULT_REMOTE_COMPONENTS,
+) -> dict[str, Any]:
+    """Verify Deno binary execution, EJS solver loading, and yt-dlp JS runtime detection."""
+    runtime_options = build_ytdlp_runtime_options(
+        js_runtime=js_runtime,
+        deno_path=deno_path,
+        remote_components=remote_components,
+    )
+    resolved_deno = resolve_deno_path(deno_path)
+    deno_version: str | None = None
+    deno_executable = False
+    deno_error: str | None = None
+
+    if resolved_deno:
+        try:
+            proc = subprocess.run(
+                [resolved_deno, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=True,
+            )
+            deno_executable = True
+            first_line = (proc.stdout or "").strip().splitlines()[0:1]
+            deno_version = first_line[0] if first_line else "unknown"
+        except (OSError, subprocess.SubprocessError) as exc:
+            deno_error = str(exc)
+    else:
+        deno_error = "Deno executable not found on PATH or in bundled deno package."
+
+    ejs_loaded = False
+    ejs_version: str | None = None
+    ejs_error: str | None = None
+    try:
+        import yt_dlp_ejs
+        import yt_dlp_ejs.yt.solver  # noqa: F401
+
+        ejs_loaded = True
+        ejs_version = getattr(yt_dlp_ejs, "__version__", "installed")
+    except Exception as exc:  # pragma: no cover - defensive runtime check
+        ejs_error = str(exc)
+
+    yt_dlp_runtime_supported = False
+    yt_dlp_runtime_version: str | None = None
+    yt_dlp_runtime_path: str | None = None
+    runtime_name = (js_runtime or "deno").strip().lower() or "deno"
+    try:
+        probe = YoutubeDL({"quiet": True, "no_warnings": True, **runtime_options})
+        rt = getattr(probe, "_js_runtimes", {}).get(runtime_name)
+        info = getattr(rt, "info", None) if rt is not None else None
+        if info is not None:
+            yt_dlp_runtime_supported = bool(getattr(info, "supported", False))
+            yt_dlp_runtime_version = getattr(info, "version", None)
+            yt_dlp_runtime_path = getattr(info, "path", None)
+    except Exception as exc:  # pragma: no cover - defensive runtime check
+        if not deno_error:
+            deno_error = str(exc)
+
+    return {
+        "yt_dlp_version": getattr(yt_dlp.version, "__version__", "unknown"),
+        "js_runtime": runtime_name,
+        "deno_path": resolved_deno,
+        "deno_executable": deno_executable,
+        "deno_version": deno_version,
+        "deno_error": deno_error,
+        "ejs_loaded": ejs_loaded,
+        "ejs_version": ejs_version,
+        "ejs_error": ejs_error,
+        "yt_dlp_runtime_supported": yt_dlp_runtime_supported,
+        "yt_dlp_runtime_version": yt_dlp_runtime_version,
+        "yt_dlp_runtime_path": yt_dlp_runtime_path,
+        "remote_components": list(runtime_options.get("remote_components", [])),
+    }
+
+
 def validate_youtube_url(url: str) -> str:
     """Validate and normalize an HTTPS YouTube or youtu.be URL."""
     cleaned = url.strip()
@@ -80,6 +161,8 @@ def download_youtube_audio(
     progress_hook: Callable[[dict[str, Any]], None] | None = None,
     js_runtimes: dict[str, dict[str, Any]] | None = None,
     remote_components: list[str] | tuple[str, ...] | None = None,
+    logger: Any = None,
+    verbose: bool = False,
 ) -> Path:
     """Download the best available audio stream for a YouTube URL into destination."""
     validated_url = validate_youtube_url(url)
@@ -88,12 +171,16 @@ def download_youtube_audio(
         "format": "bestaudio/best",
         "outtmpl": str(destination / "source.%(ext)s"),
         "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
+        "quiet": not verbose,
+        "no_warnings": not verbose,
         "js_runtimes": (
             js_runtimes if js_runtimes is not None else runtime_options["js_runtimes"]
         ),
     }
+    if verbose:
+        options["verbose"] = True
+    if logger is not None:
+        options["logger"] = logger
     effective_remote = (
         list(remote_components)
         if remote_components is not None

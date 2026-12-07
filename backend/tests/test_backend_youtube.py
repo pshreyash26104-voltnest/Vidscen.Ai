@@ -9,7 +9,11 @@ from yt_dlp.utils import DownloadError
 
 from app.config import Settings, get_settings
 from app.main import app
-from app.services.youtube import _IN_FLIGHT_URLS
+from app.services.youtube import (
+    _IN_FLIGHT_URLS,
+    SanitizingYtdlpLogger,
+    sanitize_log_message,
+)
 from app.store import clear_sessions, get_session
 
 
@@ -298,6 +302,7 @@ class BackendYouTubeIngestionTests(unittest.TestCase):
                 "YOUTUBE_JS_RUNTIME": "deno",
                 "YOUTUBE_DENO_PATH": "/opt/deno/bin/deno",
                 "YOUTUBE_REMOTE_COMPONENTS": "ejs:github",
+                "YOUTUBE_VERBOSE_LOGS": "true",
             },
             clear=False,
         ):
@@ -314,6 +319,8 @@ class BackendYouTubeIngestionTests(unittest.TestCase):
             {"deno": {"path": "/opt/deno/bin/deno"}},
         )
         self.assertEqual(metadata_opts["remote_components"], ["ejs:github"])
+        self.assertTrue(metadata_opts["verbose"])
+        self.assertIsInstance(metadata_opts["logger"], SanitizingYtdlpLogger)
         self.assertEqual(
             download_mock.call_args.kwargs["js_runtimes"],
             {"deno": {"path": "/opt/deno/bin/deno"}},
@@ -326,19 +333,90 @@ class BackendYouTubeIngestionTests(unittest.TestCase):
         existing_files = set(Path(self.tmpdir.name).iterdir())
         self.assertEqual(len(existing_files), 1)
 
-        for err_msg, expected_fragment in (
-            ("ERROR: [youtube] abc: Failed to extract any player response", "playable video response"),
-            ("No supported JavaScript runtime could be found", "JavaScript runtime/EJS solver"),
+        # Simulate yt-dlp capturing player-client HTTP 403/429 warnings before failing
+        def player_fail_with_warnings(*args, **kwargs):
+            opts = ydl_cls.call_args.args[0]
+            yt_logger = opts["logger"]
+            yt_logger.warning("[youtube] tv client failed: HTTP Error 403: Forbidden")
+            yt_logger.warning("[youtube] web client failed: HTTP Error 429: Too Many Requests")
+            raise DownloadError("ERROR: [youtube] abc: Failed to extract any player response")
+
+        extractor.extract_info.side_effect = player_fail_with_warnings
+        pr_resp = self.client.post(
+            "/api/v1/sessions/youtube",
+            json={"url": "https://youtu.be/playerfail"},
+        )
+        self.assertEqual(pr_resp.status_code, 502)
+        self.assertIn("playable player response", pr_resp.json()["detail"])
+        self.assertIn("403, 429", pr_resp.json()["detail"])
+        self.assertEqual(set(Path(self.tmpdir.name).iterdir()), existing_files)
+
+        for err_msg, expected_status, expected_fragment in (
+            (
+                "No supported JavaScript runtime could be found",
+                503,
+                "JavaScript runtime/EJS challenge solver failed",
+            ),
+            (
+                "Unable to download webpage: <urlopen error [Errno 11001] getaddrinfo failed>",
+                502,
+                "Network failure while contacting YouTube",
+            ),
+            (
+                "Requested format is not available. GVS PO Token required",
+                422,
+                "PO Token",
+            ),
+            (
+                "Sign in to confirm you're not a bot",
+                422,
+                "unavailable, private, or restricted",
+            ),
         ):
             with self.subTest(err=err_msg):
                 extractor.extract_info.side_effect = DownloadError(err_msg)
                 err_resp = self.client.post(
                     "/api/v1/sessions/youtube",
-                    json={"url": "https://youtu.be/playerfail"},
+                    json={"url": "https://youtu.be/classified"},
                 )
-                self.assertEqual(err_resp.status_code, 502)
+                self.assertEqual(err_resp.status_code, expected_status)
                 self.assertIn(expected_fragment, err_resp.json()["detail"])
                 self.assertEqual(set(Path(self.tmpdir.name).iterdir()), existing_files)
+
+    def test_youtube_diagnostics_endpoint_and_log_sanitization(self) -> None:
+        with patch.dict(
+            "os.environ",
+            {
+                "MISTRAL_API_KEY": "super-secret-mistral-key",
+                "SARVAM_API_KEY": "super-secret-sarvam-key",
+            },
+            clear=False,
+        ):
+            get_settings.cache_clear()
+            raw_line = (
+                "Authorization: Bearer abc123token | Cookie: SID=xyz; HSID=123 | "
+                "https://user:pass@youtube.com/watch?v=1&po_token=secretpot&api_key=k99 "
+                "super-secret-mistral-key super-secret-sarvam-key"
+            )
+            cleaned = sanitize_log_message(raw_line)
+            self.assertNotIn("abc123token", cleaned)
+            self.assertNotIn("SID=xyz", cleaned)
+            self.assertNotIn("user:pass", cleaned)
+            self.assertNotIn("secretpot", cleaned)
+            self.assertNotIn("k99", cleaned)
+            self.assertNotIn("super-secret-mistral-key", cleaned)
+            self.assertNotIn("super-secret-sarvam-key", cleaned)
+            self.assertIn("[REDACTED]", cleaned)
+
+            diag_resp = self.client.get("/api/v1/sessions/youtube/diagnostics")
+            self.assertEqual(diag_resp.status_code, 200)
+            payload = diag_resp.json()
+            self.assertTrue(payload["deno_executable"])
+            self.assertIn("deno", (payload["deno_version"] or "").lower())
+            self.assertTrue(payload["ejs_loaded"])
+            self.assertTrue(payload["yt_dlp_runtime_supported"])
+            self.assertNotIn("super-secret-mistral-key", str(payload))
+            self.assertNotIn("super-secret-sarvam-key", str(payload))
 
     @patch("app.services.youtube.download_youtube_audio")
     @patch("app.services.youtube.YoutubeDL")
