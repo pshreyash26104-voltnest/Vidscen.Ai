@@ -1,9 +1,10 @@
 /**
  * Centralized API client for the VidscenAi FastAPI backend.
- * Base URL is configured via VITE_API_BASE_URL (defaulting to http://localhost:8000).
+ * Base URL is configured via VITE_API_BASE_URL.
+ * Defaults to the deployed VidscenAi backend; set VITE_API_BASE_URL for local development.
  */
 
-const RAW_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
+const RAW_BASE_URL = import.meta.env.VITE_API_BASE_URL || "https://vidscenai-backend.onrender.com";
 const API_BASE_URL = RAW_BASE_URL.replace(/\/+$/, "");
 
 export class ApiError extends Error {
@@ -47,7 +48,7 @@ async function request(path, options = {}) {
     response = await fetch(url, { ...options, headers });
   } catch (err) {
     throw new ApiError(
-      `Unable to reach the VidscenAi backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`,
+      `Unable to reach the VidscenAi backend at ${API_BASE_URL}. Check your internet connection and backend service status. If the service is waking up, wait a moment and try again.`,
       { status: 0, detail: err instanceof Error ? err.message : String(err) }
     );
   }
