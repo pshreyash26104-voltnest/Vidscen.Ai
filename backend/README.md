@@ -29,11 +29,15 @@ FastAPI backend foundation for the VidscenAi meeting and lecture assistant.
 
 Whisper requires FFmpeg to be available on the machine for many audio/video formats. By default `WHISPER_BACKEND=faster-whisper` is used so PyTorch and `openai-whisper` are not required for lightweight cloud deployments; install `openai-whisper` separately only if you set `WHISPER_BACKEND=openai-whisper`.
 
+YouTube ingestion uses `yt-dlp[default,deno]`, which bundles `yt-dlp-ejs` and the `deno` runtime inside the Python environment so challenge solving works at runtime without relying on system-wide Deno installs.
+
 ## Render deployment
 Create a Render **Web Service** with the repository root directory set to `backend`.
 - Runtime: Python
 - Build command: `pip install -r requirements.txt`
 - Start command: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+
+`pip install -r requirements.txt` installs `yt-dlp[default,deno]` (`yt-dlp-ejs` + the `deno` executable inside the deployed Python environment), so Deno is available in the Render runtime container as well as during build. Optionally override `YOUTUBE_JS_RUNTIME`, `YOUTUBE_DENO_PATH`, or `YOUTUBE_REMOTE_COMPONENTS` via Render environment variables if using a custom runtime binary.
 
 Set environment variables in Render rather than committing secrets. Start with:
 - `ENVIRONMENT=production`

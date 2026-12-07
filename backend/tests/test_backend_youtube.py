@@ -264,6 +264,84 @@ class BackendYouTubeIngestionTests(unittest.TestCase):
 
     @patch("app.services.youtube.download_youtube_audio")
     @patch("app.services.youtube.YoutubeDL")
+    def test_downloader_configures_deno_ejs_and_handles_player_response_errors(
+        self, ydl_cls: Mock, download_mock: Mock
+    ) -> None:
+        import deno
+        import yt_dlp_ejs
+
+        self.assertTrue(callable(deno.find_deno_bin))
+        self.assertTrue(hasattr(yt_dlp_ejs, "__file__"))
+
+        reqs = (Path(__file__).resolve().parents[1] / "requirements.txt").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("yt-dlp[default,deno]>=2026.12.06", reqs)
+
+        extractor = ydl_cls.return_value.__enter__.return_value
+        extractor.extract_info.return_value = {
+            "title": "Runtime Config Check",
+            "duration": 90,
+            "is_live": False,
+        }
+
+        def fake_download(url: str, destination: Path, **kwargs) -> Path:
+            audio = destination / "source.m4a"
+            audio.write_bytes(b"audio")
+            return audio
+
+        download_mock.side_effect = fake_download
+
+        with patch.dict(
+            "os.environ",
+            {
+                "YOUTUBE_JS_RUNTIME": "deno",
+                "YOUTUBE_DENO_PATH": "/opt/deno/bin/deno",
+                "YOUTUBE_REMOTE_COMPONENTS": "ejs:github",
+            },
+            clear=False,
+        ):
+            get_settings.cache_clear()
+            ok_resp = self.client.post(
+                "/api/v1/sessions/youtube",
+                json={"url": "https://youtu.be/runtime123"},
+            )
+
+        self.assertEqual(ok_resp.status_code, 200)
+        metadata_opts = ydl_cls.call_args.args[0]
+        self.assertEqual(
+            metadata_opts["js_runtimes"],
+            {"deno": {"path": "/opt/deno/bin/deno"}},
+        )
+        self.assertEqual(metadata_opts["remote_components"], ["ejs:github"])
+        self.assertEqual(
+            download_mock.call_args.kwargs["js_runtimes"],
+            {"deno": {"path": "/opt/deno/bin/deno"}},
+        )
+        self.assertEqual(
+            download_mock.call_args.kwargs["remote_components"],
+            ["ejs:github"],
+        )
+
+        existing_files = set(Path(self.tmpdir.name).iterdir())
+        self.assertEqual(len(existing_files), 1)
+
+        for err_msg, expected_fragment in (
+            ("ERROR: [youtube] abc: Failed to extract any player response", "playable video response"),
+            ("No supported JavaScript runtime could be found", "JavaScript runtime/EJS solver"),
+        ):
+            with self.subTest(err=err_msg):
+                extractor.extract_info.side_effect = DownloadError(err_msg)
+                err_resp = self.client.post(
+                    "/api/v1/sessions/youtube",
+                    json={"url": "https://youtu.be/playerfail"},
+                )
+                self.assertEqual(err_resp.status_code, 502)
+                self.assertIn(expected_fragment, err_resp.json()["detail"])
+                self.assertEqual(set(Path(self.tmpdir.name).iterdir()), existing_files)
+
+    @patch("app.services.youtube.download_youtube_audio")
+    @patch("app.services.youtube.YoutubeDL")
     def test_handles_download_stage_failure_gracefully(
         self, ydl_cls: Mock, download_mock: Mock
     ) -> None:

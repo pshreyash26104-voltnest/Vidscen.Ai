@@ -9,7 +9,12 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 import vidscen_core.transcription as vc_transcription
-from vidscen_core.media import download_youtube_audio, validate_youtube_url
+from vidscen_core.media import (
+    build_ytdlp_runtime_options,
+    download_youtube_audio,
+    resolve_deno_path,
+    validate_youtube_url,
+)
 from vidscen_core.transcription import (
     format_timestamp,
     format_transcript,
@@ -53,6 +58,16 @@ class MediaHelpersTests(unittest.TestCase):
 
             result = download_youtube_audio("https://youtu.be/abc", dest)
             self.assertEqual(result, expected_file)
+            called_opts = ydl_cls.call_args.args[0]
+            self.assertIn("deno", called_opts["js_runtimes"])
+            self.assertEqual(called_opts["remote_components"], ["ejs:github"])
+
+    def test_resolve_deno_path_and_runtime_options(self) -> None:
+        self.assertEqual(resolve_deno_path(" /custom/deno "), "/custom/deno")
+        with patch("vidscen_core.media.shutil.which", return_value="/usr/local/bin/deno"):
+            opts = build_ytdlp_runtime_options()
+            self.assertEqual(opts["js_runtimes"], {"deno": {"path": "/usr/local/bin/deno"}})
+            self.assertEqual(opts["remote_components"], ["ejs:github"])
 
 
 class TranscriptionTests(unittest.TestCase):

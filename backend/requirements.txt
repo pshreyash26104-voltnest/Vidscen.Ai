@@ -9,7 +9,7 @@ av>=11,<19.0
 numpy>=1.26
 langchain-core>=0.3
 langchain-mistralai>=0.2
-yt-dlp
+yt-dlp[default,deno]>=2026.12.06
 
 # Optional: install only if setting WHISPER_BACKEND=openai-whisper (pulls PyTorch)
 # openai-whisper

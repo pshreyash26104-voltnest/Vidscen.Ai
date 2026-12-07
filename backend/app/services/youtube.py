@@ -15,7 +15,11 @@ from yt_dlp.utils import DownloadError
 
 from app.config import get_settings
 from app.store import create_session
-from vidscen_core.media import download_youtube_audio, validate_youtube_url
+from vidscen_core.media import (
+    build_ytdlp_runtime_options,
+    download_youtube_audio,
+    validate_youtube_url,
+)
 
 _IN_FLIGHT_LOCK = threading.Lock()
 _IN_FLIGHT_URLS: set[str] = set()
@@ -113,6 +117,15 @@ def _classify_ytdlp_error(exc: Exception) -> Exception:
     lowered = message.lower()
     if "timed out" in lowered or "timeout" in lowered:
         return YouTubeTimeoutError("Timed out while downloading audio from YouTube.")
+    if "failed to extract any player response" in lowered:
+        return YouTubeDownloadError(
+            "YouTube did not return a playable video response. "
+            "Check that yt-dlp, yt-dlp-ejs, and the Deno JavaScript runtime are available, or try another video."
+        )
+    if "javascript runtime" in lowered or "ejs" in lowered:
+        return YouTubeDownloadError(
+            "YouTube challenge solving failed because no compatible JavaScript runtime/EJS solver was available."
+        )
     if any(keyword in lowered for keyword in _UNAVAILABLE_KEYWORDS):
         return YouTubeUnavailableError(
             "This YouTube video is unavailable, private, or restricted and cannot be processed."
@@ -128,18 +141,35 @@ def _sanitize_title(raw_title: Any) -> str:
     return cleaned[:160]
 
 
+def _get_runtime_options_from_settings() -> dict[str, Any]:
+    settings = get_settings()
+    remote_parts = [
+        item.strip()
+        for item in settings.youtube_remote_components.split(",")
+        if item.strip()
+    ]
+    return build_ytdlp_runtime_options(
+        js_runtime=settings.youtube_js_runtime,
+        deno_path=settings.youtube_deno_path,
+        remote_components=remote_parts,
+    )
+
+
 def _extract_video_metadata(
     validated_url: str,
     *,
     socket_timeout: float = 20,
+    runtime_options: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    options = {
+    options: dict[str, Any] = {
         "format": "bestaudio/best",
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
         "socket_timeout": socket_timeout,
     }
+    if runtime_options:
+        options.update(runtime_options)
     try:
         with YoutubeDL(options) as downloader:
             info = downloader.extract_info(validated_url, download=False)
@@ -201,8 +231,14 @@ def ingest_youtube_video(url: str, *, authorized: bool = True) -> dict[str, Any]
     session_id = str(uuid4())
     target: Path | None = None
 
+    runtime_options = _get_runtime_options_from_settings()
+
     try:
-        info = _extract_video_metadata(validated_url, socket_timeout=socket_timeout)
+        info = _extract_video_metadata(
+            validated_url,
+            socket_timeout=socket_timeout,
+            runtime_options=runtime_options,
+        )
 
         if info.get("is_live"):
             raise YouTubeValidationError(
@@ -238,6 +274,8 @@ def ingest_youtube_video(url: str, *, authorized: bool = True) -> dict[str, Any]
                     max_filesize=max_bytes,
                     socket_timeout=socket_timeout,
                     progress_hook=progress_hook,
+                    js_runtimes=runtime_options.get("js_runtimes"),
+                    remote_components=runtime_options.get("remote_components"),
                 )
             except (YouTubeLimitError, YouTubeTimeoutError):
                 raise
