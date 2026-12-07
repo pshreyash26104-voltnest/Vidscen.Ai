@@ -1,33 +1,32 @@
 # VidscenAi
 
-A responsive web frontend starter for an AI meeting and lecture assistant.
+VidscenAi is a meeting and lecture assistant project. The repository contains a React + Vite frontend and a Python FastAPI backend.
 
-## Current features
-- Responsive dashboard layout
-- Dark/light appearance toggle
-- Meeting/lecture workspace preview
-- New session dialog with file and YouTube URL inputs
+## Project structure
+- `src/` — React frontend
+- `backend/` — FastAPI API, Whisper transcription and Mistral summarization foundation
 
-## Important
-This is the frontend starter. AI transcription, summarization, authentication, database storage, RAG chat and exports are placeholders until the backend is connected.
-
-## Run locally
-1. Install Node.js (LTS).
-2. Run `npm install`.
+## Frontend (local)
+1. Install Node.js LTS.
+2. Run `npm install` in the repository root.
 3. Run `npm run dev`.
-4. Open the local URL printed by Vite.
+4. Open the Vite URL shown in the terminal.
 
-## Build
-Run `npm run build`. The production site is generated in `dist/`.
+## Backend (local)
+1. Use Python 3.11 or newer.
+2. Open the `backend` directory.
+3. Install: `pip install -r requirements.txt`.
+4. Copy `.env.example` to `.env` and configure provider credentials.
+5. Start: `uvicorn app.main:app --reload`.
+6. API docs: `http://127.0.0.1:8000/docs`.
 
-## Deploy frontend to Render
-Create a **Static Site** connected to this repository:
-- Build command: `npm install && npm run build`
-- Publish directory: `dist`
+See [backend/README.md](backend/README.md) for API endpoints, deployment settings and current limitations.
 
-## Next stages
-1. FastAPI backend and health endpoint
-2. Audio/video ingestion and transcription
-3. Meeting summaries and action-item extraction
-4. Secure storage and user accounts
-5. Retrieval-based meeting chat and exports
+## Deployment
+- Frontend: Render Static Site; build command `npm install && npm run build`; publish directory `dist`.
+- Backend: Render Web Service; root directory `backend`; build command `pip install -r requirements.txt`; start command `uvicorn app.main:app --host 0.0.0.0 --port $PORT`.
+
+Configure `VITE_API_BASE_URL` on the frontend after the backend service URL exists. Configure secrets in Render environment settings; never commit real API keys.
+
+## Prototype status
+The backend currently has a process-memory session store and local service filesystem uploads. Authentication, PostgreSQL, durable file storage, background jobs, RAG/ChromaDB, Sarvam transcription and full frontend integration are still future work. Do not use this prototype for confidential recordings or public multi-user production yet.
