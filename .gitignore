@@ -8,3 +8,5 @@ __pycache__/
 .venv/
 venv/
 .DS_Store
+# Runtime meeting uploads
+backend/uploads/

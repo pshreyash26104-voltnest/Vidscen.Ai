@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 from uuid import uuid4
 
@@ -5,7 +6,7 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
-from app.routers import intelligence, qa
+from app.routers import intelligence, qa, youtube
 from app.routers._deps import serialize_session
 from app.schemas import SessionOut, TranscriptOut, SummaryOut
 from app.store import create_session, get_session, list_sessions, update_session
@@ -87,14 +88,24 @@ async def upload_session(file: UploadFile = File(...)):
 
 
 @app.post("/api/v1/sessions/{session_id}/transcribe", response_model=TranscriptOut)
-def transcribe(session_id: str):
+async def transcribe(session_id: str):
     item = get_session(session_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Session not found.")
+    timeout_seconds = get_settings().transcription_timeout_seconds
+    coro = asyncio.to_thread(transcribe_file, Path(item["file_path"]))
     try:
-        transcript, language = transcribe_file(Path(item["file_path"]))
+        if timeout_seconds > 0:
+            transcript, language = await asyncio.wait_for(coro, timeout=timeout_seconds)
+        else:
+            transcript, language = await coro
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (TimeoutError, asyncio.TimeoutError) as exc:
+        raise HTTPException(
+            status_code=504,
+            detail="Transcription timed out while processing this recording.",
+        ) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Transcription failed: {exc}") from exc
     update_session(session_id, transcript=transcript, language=language, status="transcribed")
@@ -120,5 +131,6 @@ async def summarize(session_id: str):
     return {"session_id": session_id, **summary}
 
 
+app.include_router(youtube.router)
 app.include_router(intelligence.router)
 app.include_router(qa.router)

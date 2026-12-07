@@ -11,14 +11,20 @@ _SESSIONS: dict[str, dict[str, Any]] = {}
 _LOCK = Lock()
 
 
-def create_session(session_id: str, filename: str, file_path: Path) -> dict[str, Any]:
+def create_session(
+    session_id: str,
+    filename: str,
+    file_path: Path,
+    *,
+    duration_seconds: float | None = None,
+) -> dict[str, Any]:
     item = {
         "session_id": session_id,
         "filename": filename,
         "file_path": str(file_path),
         "status": "uploaded",
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "duration_seconds": None,
+        "duration_seconds": duration_seconds,
         "transcript": None,
         "language": None,
         "summary": None,

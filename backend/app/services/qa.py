@@ -55,6 +55,24 @@ def _run_rag_turn(
     return response.content, relevant_chunks
 
 
+_EMBED_BATCH_SIZE = 32
+
+
+def _create_embeddings_batched(
+    api_key: str,
+    chunks: list[str],
+    *,
+    model: str,
+) -> list[list[float]]:
+    if len(chunks) <= _EMBED_BATCH_SIZE:
+        return rag.create_embeddings(api_key, chunks, model=model)
+    vectors: list[list[float]] = []
+    for start in range(0, len(chunks), _EMBED_BATCH_SIZE):
+        batch = chunks[start : start + _EMBED_BATCH_SIZE]
+        vectors.extend(rag.create_embeddings(api_key, batch, model=model))
+    return vectors
+
+
 async def answer_session_question(
     session: dict[str, Any],
     question: str,
@@ -89,7 +107,7 @@ async def answer_session_question(
     vectors = session.get("transcript_vectors")
     if vectors is None:
         vectors = await asyncio.to_thread(
-            rag.create_embeddings,
+            _create_embeddings_batched,
             api_key,
             chunks,
             model=settings.mistral_embed_model,

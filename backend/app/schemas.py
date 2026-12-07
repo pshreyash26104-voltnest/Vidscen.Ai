@@ -20,6 +20,11 @@ class SessionOut(BaseModel):
     summary: dict | None = None
 
 
+class YouTubeIngestRequest(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2048)
+    authorized: bool = True
+
+
 class TranscriptOut(BaseModel):
     session_id: str
     language: str

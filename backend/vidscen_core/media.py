@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 from yt_dlp import YoutubeDL
@@ -24,16 +26,30 @@ def validate_youtube_url(url: str) -> str:
     return cleaned
 
 
-def download_youtube_audio(url: str, destination: Path) -> Path:
+def download_youtube_audio(
+    url: str,
+    destination: Path,
+    *,
+    max_filesize: int | None = None,
+    socket_timeout: float | None = 20,
+    progress_hook: Callable[[dict[str, Any]], None] | None = None,
+) -> Path:
     """Download the best available audio stream for a YouTube URL into destination."""
     validated_url = validate_youtube_url(url)
-    options = {
+    options: dict[str, Any] = {
         "format": "bestaudio/best",
         "outtmpl": str(destination / "source.%(ext)s"),
         "noplaylist": True,
         "quiet": True,
         "no_warnings": True,
     }
+    if max_filesize is not None:
+        options["max_filesize"] = max_filesize
+    if socket_timeout is not None:
+        options["socket_timeout"] = socket_timeout
+    if progress_hook is not None:
+        options["progress_hooks"] = [progress_hook]
+
     with YoutubeDL(options) as downloader:
         info = downloader.extract_info(validated_url, download=True)
         if not info:

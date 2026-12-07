@@ -7,6 +7,12 @@ class Settings(BaseSettings):
     environment: str = "development"
     frontend_origins: str = "http://localhost:5173"
     max_upload_mb: int = 200
+    max_youtube_download_mb: int = 200
+    youtube_socket_timeout_seconds: int = 20
+    youtube_download_timeout_seconds: int = 300
+    transcription_timeout_seconds: int = 900
+    transcription_chunk_seconds: int = 600
+    transcription_stream_threshold_mb: int = 25
     upload_dir: str = "./uploads"
     mistral_api_key: str = ""
     mistral_model: str = "mistral-small-latest"

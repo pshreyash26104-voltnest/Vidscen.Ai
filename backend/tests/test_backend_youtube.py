@@ -1,0 +1,297 @@
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from fastapi.testclient import TestClient
+from yt_dlp.utils import DownloadError
+
+from app.config import Settings, get_settings
+from app.main import app
+from app.services.youtube import _IN_FLIGHT_URLS
+from app.store import clear_sessions, get_session
+
+
+class BackendYouTubeIngestionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        clear_sessions()
+        _IN_FLIGHT_URLS.clear()
+        get_settings.cache_clear()
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.env_patcher = patch.dict(
+            "os.environ",
+            {
+                "UPLOAD_DIR": self.tmpdir.name,
+                "MAX_YOUTUBE_DOWNLOAD_MB": "1",
+                "YOUTUBE_DOWNLOAD_TIMEOUT_SECONDS": "30",
+                "YOUTUBE_SOCKET_TIMEOUT_SECONDS": "10",
+            },
+            clear=False,
+        )
+        self.env_patcher.start()
+        get_settings.cache_clear()
+        self.client = TestClient(app)
+
+    def tearDown(self) -> None:
+        _IN_FLIGHT_URLS.clear()
+        self.env_patcher.stop()
+        get_settings.cache_clear()
+        clear_sessions()
+        self.tmpdir.cleanup()
+
+    def test_rejects_invalid_and_unsupported_youtube_urls(self) -> None:
+        invalid_urls = [
+            "   ",
+            "http://youtu.be/abc123",
+            "https://example.com/watch?v=abc123",
+            "https://user:pass@youtu.be/abc123",
+            "https://youtu.be:8443/abc123",
+            "https://www.youtube.com/",
+            "https://www.youtube.com/watch",
+            "https://www.youtube.com/playlist?list=PL123",
+        ]
+        for bad_url in invalid_urls:
+            with self.subTest(url=bad_url):
+                resp = self.client.post("/api/v1/sessions/youtube", json={"url": bad_url})
+                self.assertEqual(resp.status_code, 422)
+
+    def test_rejects_unauthorized_submission(self) -> None:
+        resp = self.client.post(
+            "/api/v1/sessions/youtube",
+            json={"url": "https://youtu.be/abc123", "authorized": False},
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    @patch("app.services.transcription._model")
+    @patch("app.services.youtube.download_youtube_audio")
+    @patch("app.services.youtube.YoutubeDL")
+    def test_valid_youtube_url_creates_session_and_transcribes(
+        self, ydl_cls: Mock, download_mock: Mock, model_factory: Mock
+    ) -> None:
+        ydl_cls.return_value.__enter__.return_value.extract_info.return_value = {
+            "title": "  Q4 Architecture Review  ",
+            "duration": 185,
+            "filesize_approx": 512 * 1024,
+            "is_live": False,
+        }
+
+        def fake_download(url: str, destination: Path, **kwargs) -> Path:
+            audio = destination / "source.m4a"
+            audio.write_bytes(b"fake-m4a-audio")
+            return audio
+
+        download_mock.side_effect = fake_download
+
+        for valid_url in (
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtu.be/dQw4w9WgXcQ",
+            "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/shorts/abc123",
+            "https://www.youtube.com/live/xyz789",
+        ):
+            with self.subTest(url=valid_url):
+                resp = self.client.post(
+                    "/api/v1/sessions/youtube",
+                    json={"url": valid_url, "authorized": True},
+                )
+                self.assertEqual(resp.status_code, 200)
+                data = resp.json()
+                self.assertEqual(data["filename"], "Q4 Architecture Review")
+                self.assertEqual(data["duration_seconds"], 185.0)
+                self.assertEqual(data["status"], "uploaded")
+                stored = get_session(data["session_id"])
+                self.assertIsNotNone(stored)
+                self.assertTrue(Path(stored["file_path"]).is_file())
+
+        # Verify created session integrates directly with existing transcription flow.
+        session_id = self.client.get("/api/v1/sessions").json()[0]["session_id"]
+        mock_model = Mock()
+        mock_model.transcribe.return_value = (
+            [SimpleNamespace(start=4.0, text=" Architecture review started.")],
+            SimpleNamespace(language="en", duration=185.0),
+        )
+        model_factory.return_value = mock_model
+
+        transcribe_resp = self.client.post(f"/api/v1/sessions/{session_id}/transcribe")
+        self.assertEqual(transcribe_resp.status_code, 200)
+        self.assertEqual(
+            transcribe_resp.json()["text"],
+            "[00:04] Architecture review started.",
+        )
+
+    @patch("app.services.youtube.download_youtube_audio")
+    @patch("app.services.youtube.YoutubeDL")
+    def test_accepts_long_duration_videos_when_within_download_size_limit(
+        self, ydl_cls: Mock, download_mock: Mock
+    ) -> None:
+        self.assertFalse(hasattr(Settings(_env_file=None), "max_youtube_duration_seconds"))
+        ydl_cls.return_value.__enter__.return_value.extract_info.return_value = {
+            "title": "5 Hour Deep Dive Lecture",
+            "duration": 18000,
+            "filesize_approx": 512 * 1024,
+            "is_live": False,
+        }
+
+        def fake_download(url: str, destination: Path, **kwargs) -> Path:
+            audio = destination / "source.webm"
+            audio.write_bytes(b"long-lecture-audio")
+            return audio
+
+        download_mock.side_effect = fake_download
+
+        resp = self.client.post(
+            "/api/v1/sessions/youtube",
+            json={"url": "https://youtu.be/longlecture5h", "authorized": True},
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["filename"], "5 Hour Deep Dive Lecture")
+        self.assertEqual(data["duration_seconds"], 18000.0)
+
+    @patch("app.services.youtube.download_youtube_audio")
+    @patch("app.services.youtube.YoutubeDL")
+    def test_rejects_live_streams_and_excessive_download_size_with_cleanup(
+        self, ydl_cls: Mock, download_mock: Mock
+    ) -> None:
+        extractor = ydl_cls.return_value.__enter__.return_value
+
+        extractor.extract_info.return_value = {"title": "Live", "is_live": True}
+        live_resp = self.client.post(
+            "/api/v1/sessions/youtube",
+            json={"url": "https://youtu.be/live123"},
+        )
+        self.assertEqual(live_resp.status_code, 422)
+        download_mock.assert_not_called()
+
+        extractor.extract_info.return_value = {
+            "title": "Too Big Preflight",
+            "duration": 60,
+            "filesize": 1024 * 1024 + 1,
+            "is_live": False,
+        }
+        preflight_size_resp = self.client.post(
+            "/api/v1/sessions/youtube",
+            json={"url": "https://youtu.be/big123"},
+        )
+        self.assertEqual(preflight_size_resp.status_code, 413)
+        download_mock.assert_not_called()
+
+        extractor.extract_info.return_value = {
+            "title": "Too Big Mid Stream",
+            "duration": 60,
+            "is_live": False,
+        }
+
+        def midstream_abort(url: str, destination: Path, *, progress_hook=None, **kwargs) -> Path:
+            partial = destination / "source.m4a.part"
+            partial.write_bytes(b"partial")
+            if progress_hook is not None:
+                progress_hook({"downloaded_bytes": 1024 * 1024 + 5})
+            return partial
+
+        download_mock.side_effect = midstream_abort
+        mid_resp = self.client.post(
+            "/api/v1/sessions/youtube",
+            json={"url": "https://youtu.be/bigmid123"},
+        )
+        self.assertEqual(mid_resp.status_code, 413)
+        self.assertEqual(list(Path(self.tmpdir.name).iterdir()), [])
+
+        extractor.extract_info.return_value = {
+            "title": "Too Big Post Download",
+            "duration": 60,
+            "is_live": False,
+        }
+
+        def oversized_download(url: str, destination: Path, **kwargs) -> Path:
+            audio = destination / "source.webm"
+            audio.write_bytes(b"x" * (1024 * 1024 + 10))
+            return audio
+
+        download_mock.side_effect = oversized_download
+        post_size_resp = self.client.post(
+            "/api/v1/sessions/youtube",
+            json={"url": "https://youtu.be/bigpost123"},
+        )
+        self.assertEqual(post_size_resp.status_code, 413)
+        self.assertEqual(list(Path(self.tmpdir.name).iterdir()), [])
+
+    @patch("app.services.youtube.download_youtube_audio")
+    @patch("app.services.youtube.YoutubeDL")
+    def test_download_timeout_returns_504_and_cleans_temp_files(
+        self, ydl_cls: Mock, download_mock: Mock
+    ) -> None:
+        ydl_cls.return_value.__enter__.return_value.extract_info.return_value = {
+            "title": "Slow Stream",
+            "duration": 120,
+            "is_live": False,
+        }
+        download_mock.side_effect = DownloadError("The read operation timed out")
+        resp = self.client.post(
+            "/api/v1/sessions/youtube",
+            json={"url": "https://youtu.be/timeout123"},
+        )
+        self.assertEqual(resp.status_code, 504)
+        self.assertEqual(list(Path(self.tmpdir.name).iterdir()), [])
+
+    @patch("app.services.youtube.YoutubeDL")
+    def test_handles_unavailable_restricted_and_failed_downloads(
+        self, ydl_cls: Mock
+    ) -> None:
+        extractor = ydl_cls.return_value.__enter__.return_value
+
+        for err_msg in (
+            "Video unavailable",
+            "Private video. Sign in if you've been granted access",
+            "This video contains DRM protected content",
+        ):
+            with self.subTest(error=err_msg):
+                extractor.extract_info.side_effect = DownloadError(err_msg)
+                resp = self.client.post(
+                    "/api/v1/sessions/youtube",
+                    json={"url": "https://youtu.be/unavail123"},
+                )
+                self.assertEqual(resp.status_code, 422)
+                self.assertIn("unavailable, private, or restricted", resp.json()["detail"])
+
+        extractor.extract_info.side_effect = DownloadError("HTTP Error 500: Internal Server Error")
+        fail_resp = self.client.post(
+            "/api/v1/sessions/youtube",
+            json={"url": "https://youtu.be/err123"},
+        )
+        self.assertEqual(fail_resp.status_code, 502)
+
+    @patch("app.services.youtube.download_youtube_audio")
+    @patch("app.services.youtube.YoutubeDL")
+    def test_handles_download_stage_failure_gracefully(
+        self, ydl_cls: Mock, download_mock: Mock
+    ) -> None:
+        ydl_cls.return_value.__enter__.return_value.extract_info.return_value = {
+            "title": "Failing Download",
+            "duration": 30,
+            "is_live": False,
+        }
+        download_mock.side_effect = FileNotFoundError("The downloaded audio file could not be found.")
+        resp = self.client.post(
+            "/api/v1/sessions/youtube",
+            json={"url": "https://youtu.be/missingfile"},
+        )
+        self.assertEqual(resp.status_code, 502)
+        self.assertEqual(list(Path(self.tmpdir.name).iterdir()), [])
+
+    def test_rejects_concurrent_duplicate_submission(self) -> None:
+        target_url = "https://youtu.be/dup123"
+        _IN_FLIGHT_URLS.add(target_url)
+        try:
+            resp = self.client.post(
+                "/api/v1/sessions/youtube",
+                json={"url": target_url},
+            )
+            self.assertEqual(resp.status_code, 409)
+        finally:
+            _IN_FLIGHT_URLS.discard(target_url)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7,6 +7,7 @@ FastAPI backend foundation for the VidscenAi meeting and lecture assistant.
 - `GET /api/v1/sessions` list sessions held by this running process
 - `GET /api/v1/sessions/{session_id}` fetch metadata for a single session
 - `POST /api/v1/sessions/upload` accept and temporarily store an audio/video file
+- `POST /api/v1/sessions/youtube` validate an authorized YouTube video URL, download audio within size/timeout limits (no fixed duration cap), and create a session
 - `POST /api/v1/sessions/{session_id}/transcribe` transcribe audio into a timestamped Whisper transcript
 - `POST /api/v1/sessions/{session_id}/summarize` create a structured summary with Mistral
 - `POST /api/v1/sessions/{session_id}/analyze` extract full structured meeting insights (summary, decisions, action items, open questions)
@@ -43,9 +44,12 @@ Set environment variables in Render rather than committing secrets. Start with:
 
 ## Current limitations — read before public launch
 - Session metadata is stored in process memory and resets when the service restarts.
-- Uploaded files are stored on the service filesystem, which may be ephemeral on cloud hosting.
+- Uploaded and YouTube-ingested audio files are stored on the service filesystem, which may be ephemeral on cloud hosting.
+- YouTube ingestion has no fixed video-duration limit, but remains bounded by `MAX_YOUTUBE_DOWNLOAD_MB` (default `200` MB), `YOUTUBE_DOWNLOAD_TIMEOUT_SECONDS` (default `300`s), `YOUTUBE_SOCKET_TIMEOUT_SECONDS` (default `20`s), and `TRANSCRIPTION_TIMEOUT_SECONDS` (default `900`s).
+- Large recordings above `TRANSCRIPTION_STREAM_THRESHOLD_MB` (default `25` MB) are stream-decoded in bounded-memory chunks (`TRANSCRIPTION_CHUNK_SECONDS`, default `600`s) using `faster-whisper`; `WHISPER_BACKEND=openai-whisper` still decodes full audio into memory.
+- Live YouTube streams, playlists, private/age-restricted/DRM videos, and unauthorized content are rejected.
 - This is a single-instance prototype, not yet suitable for multi-user production.
-- Authentication, per-user access control, PostgreSQL, durable object storage, background jobs, RAG/ChromaDB, PDF/TXT exports, and Sarvam Hindi/Hinglish transcription are not implemented yet.
+- Authentication, per-user access control, PostgreSQL, durable object storage, background jobs, persistent ChromaDB storage, PDF/TXT exports, and Sarvam Hindi/Hinglish transcription are not implemented yet.
 - Do not put API keys in frontend code or commit real `.env` files.
 - Configure a persistent storage solution and authentication before accepting private recordings from public users.
 
