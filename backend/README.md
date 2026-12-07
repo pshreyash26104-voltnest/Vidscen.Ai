@@ -2,12 +2,20 @@
 
 FastAPI backend foundation for the VidscenAi meeting and lecture assistant.
 
-## Included in this first backend version
+## Included endpoints
 - `GET /health` health check
 - `GET /api/v1/sessions` list sessions held by this running process
+- `GET /api/v1/sessions/{session_id}` fetch metadata for a single session
 - `POST /api/v1/sessions/upload` accept and temporarily store an audio/video file
-- `POST /api/v1/sessions/{session_id}/transcribe` transcribe audio with faster-whisper
+- `POST /api/v1/sessions/{session_id}/transcribe` transcribe audio into a timestamped Whisper transcript
 - `POST /api/v1/sessions/{session_id}/summarize` create a structured summary with Mistral
+- `POST /api/v1/sessions/{session_id}/analyze` extract full structured meeting insights (summary, decisions, action items, open questions)
+- `POST /api/v1/sessions/{session_id}/summary` generate structured executive summary with topics and timestamps
+- `POST /api/v1/sessions/{session_id}/decisions` extract key decisions with owners and timestamps
+- `POST /api/v1/sessions/{session_id}/action-items` extract action items with assignees, due dates, priorities, and timestamps
+- `POST /api/v1/sessions/{session_id}/open-questions` extract unresolved open questions with owners and timestamps
+- `POST /api/v1/sessions/{session_id}/qa` answer questions grounded in transcript excerpts and timestamps
+- `GET /api/v1/sessions/{session_id}/qa` fetch Q&A conversation history for a session
 - Interactive API documentation at `/docs`
 
 ## Local setup
@@ -18,7 +26,7 @@ FastAPI backend foundation for the VidscenAi meeting and lecture assistant.
 5. Start the API from this folder: `uvicorn app.main:app --reload`.
 6. Open `http://127.0.0.1:8000/docs`.
 
-Whisper requires FFmpeg to be available on the machine for many audio/video formats.
+Whisper requires FFmpeg to be available on the machine for many audio/video formats. By default `WHISPER_BACKEND=faster-whisper` is used so PyTorch and `openai-whisper` are not required for lightweight cloud deployments; install `openai-whisper` separately only if you set `WHISPER_BACKEND=openai-whisper`.
 
 ## Render deployment
 Create a Render **Web Service** with the repository root directory set to `backend`.

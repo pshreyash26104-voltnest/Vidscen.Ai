@@ -5,6 +5,8 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
+from app.routers import intelligence, qa
+from app.routers._deps import serialize_session
 from app.schemas import SessionOut, TranscriptOut, SummaryOut
 from app.store import create_session, get_session, list_sessions, update_session
 from app.services.transcription import transcribe_file
@@ -33,7 +35,7 @@ ALLOWED_EXTENSIONS = {
 
 @app.get("/")
 def root():
-    return {"name": settings.app_name, "docs": "/docs", "health": "/health"}
+    return {"name": get_settings().app_name, "docs": "/docs", "health": "/health"}
 
 
 @app.get("/health")
@@ -43,10 +45,7 @@ def health():
 
 @app.get("/api/v1/sessions", response_model=list[SessionOut])
 def sessions():
-    return [
-        {key: value for key, value in item.items() if key != "file_path" and key != "language"}
-        for item in list_sessions()
-    ]
+    return [serialize_session(item) for item in list_sessions()]
 
 
 @app.post("/api/v1/sessions/upload", response_model=SessionOut)
@@ -55,11 +54,12 @@ async def upload_session(file: UploadFile = File(...)):
     if suffix not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=415, detail="Unsupported file type. Upload a supported audio or video file.")
 
-    upload_dir = Path(settings.upload_dir)
+    current_settings = get_settings()
+    upload_dir = Path(current_settings.upload_dir)
     upload_dir.mkdir(parents=True, exist_ok=True)
     session_id = str(uuid4())
     target = upload_dir / f"{session_id}{suffix}"
-    max_bytes = settings.max_upload_mb * 1024 * 1024
+    max_bytes = current_settings.max_upload_mb * 1024 * 1024
     total = 0
 
     try:
@@ -67,7 +67,10 @@ async def upload_session(file: UploadFile = File(...)):
             while chunk := await file.read(1024 * 1024):
                 total += len(chunk)
                 if total > max_bytes:
-                    raise HTTPException(status_code=413, detail=f"File exceeds the {settings.max_upload_mb} MB upload limit.")
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File exceeds the {current_settings.max_upload_mb} MB upload limit.",
+                    )
                 output.write(chunk)
     except Exception:
         target.unlink(missing_ok=True)
@@ -80,7 +83,7 @@ async def upload_session(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="The uploaded file is empty.")
 
     item = create_session(session_id, file.filename or target.name, target)
-    return {key: value for key, value in item.items() if key != "file_path" and key != "language"}
+    return serialize_session(item)
 
 
 @app.post("/api/v1/sessions/{session_id}/transcribe", response_model=TranscriptOut)
@@ -107,9 +110,15 @@ async def summarize(session_id: str):
         raise HTTPException(status_code=409, detail="Transcribe this session before requesting a summary.")
     try:
         summary = await summarize_transcript(item["transcript"])
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Summary provider error: {exc}") from exc
     update_session(session_id, summary=summary, status="summarized")
     return {"session_id": session_id, **summary}
+
+
+app.include_router(intelligence.router)
+app.include_router(qa.router)

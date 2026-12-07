@@ -10,9 +10,14 @@ class Settings(BaseSettings):
     upload_dir: str = "./uploads"
     mistral_api_key: str = ""
     mistral_model: str = "mistral-small-latest"
+    mistral_embed_model: str = "mistral-embed"
+    whisper_backend: str = "faster-whisper"
     whisper_model: str = "base"
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"
+    rag_chunk_size: int = 1200
+    rag_chunk_overlap: int = 200
+    rag_top_k: int = 5
     sarvam_api_key: str = ""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
